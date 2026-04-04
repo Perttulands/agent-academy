@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // rawEvent is a loosely-typed representation of a JSONL event line.
@@ -94,14 +96,25 @@ func (te *toolExecutionEvent) toolExecName() string {
 	return te.Name
 }
 
-// ParseFile parses a raw-output.jsonl file and returns a normalized RunTrace.
+// ParseFile parses a raw-output.jsonl (or .jsonl.zst) file and returns a normalized RunTrace.
 func ParseFile(path string) (*RunTrace, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening transcript: %w", err)
 	}
 	defer f.Close()
-	return Parse(f, filepath.Base(filepath.Dir(path)))
+
+	var r io.Reader = f
+	if strings.HasSuffix(path, ".zst") {
+		dec, err := zstd.NewReader(f)
+		if err != nil {
+			return nil, fmt.Errorf("opening zstd reader: %w", err)
+		}
+		defer dec.Close()
+		r = dec
+	}
+
+	return Parse(r, filepath.Base(filepath.Dir(path)))
 }
 
 // Parse reads JSONL from r and returns a normalized RunTrace.
@@ -291,11 +304,20 @@ func Parse(r io.Reader, runID string) (*RunTrace, error) {
 }
 
 // TranscriptPath returns the path to the transcript file in a run directory.
-// It prefers transcript.jsonl (canonical) and falls back to raw-output.jsonl (legacy).
+// It prefers transcript.jsonl (canonical), then raw-output.jsonl (legacy),
+// then compressed variants (.zst).
 func TranscriptPath(runDir string) string {
-	canonical := filepath.Join(runDir, "transcript.jsonl")
-	if _, err := os.Stat(canonical); err == nil {
-		return canonical
+	candidates := []string{
+		"transcript.jsonl",
+		"raw-output.jsonl",
+		"transcript.jsonl.zst",
+		"raw-output.jsonl.zst",
+	}
+	for _, name := range candidates {
+		p := filepath.Join(runDir, name)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
 	return filepath.Join(runDir, "raw-output.jsonl")
 }
